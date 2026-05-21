@@ -1,0 +1,16 @@
+{
+  "name": "webssh-share",
+  "version": "1.0.0",
+  "description": "WebSSH with real-time sharing capability",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "ws": "^8.14.2",
+    "ssh2": "^1.14.0",
+    "uuid": "^9.0.1"
+  }
+}

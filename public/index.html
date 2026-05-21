@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WebSSH - 终端控制器</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #1a1a2e;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .toolbar {
+      background: #16213e;
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      border-bottom: 1px solid #0f3460;
+    }
+    .toolbar h1 {
+      color: #e94560;
+      font-size: 18px;
+      margin-right: 20px;
+    }
+    .form-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .form-group label {
+      color: #eaeaea;
+      font-size: 13px;
+    }
+    .form-group input {
+      padding: 6px 10px;
+      border: 1px solid #0f3460;
+      border-radius: 4px;
+      background: #1a1a2e;
+      color: #eaeaea;
+      font-size: 13px;
+      width: 120px;
+    }
+    .form-group input[name="host"] { width: 180px; }
+    .form-group input[name="password"] { width: 140px; }
+    button {
+      padding: 6px 16px;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+      transition: all 0.2s;
+    }
+    .btn-connect {
+      background: #e94560;
+      color: white;
+    }
+    .btn-connect:hover { background: #d63850; }
+    .btn-share {
+      background: #4ecca3;
+      color: #1a1a2e;
+    }
+    .btn-share:hover { background: #3db891; }
+    .btn-share:disabled {
+      background: #555;
+      cursor: not-allowed;
+    }
+    .btn-disconnect {
+      background: #f39c12;
+      color: white;
+    }
+    .btn-disconnect:hover { background: #e67e22; }
+    .status {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: #aaa;
+      font-size: 13px;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #666;
+    }
+    .status-dot.connected { background: #4ecca3; }
+    .status-dot.connecting { background: #f39c12; animation: pulse 1s infinite; }
+    .status-dot.error { background: #e94560; }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    #terminal-container {
+      flex: 1;
+      padding: 20px;
+      overflow: hidden;
+    }
+    #terminal {
+      height: 100%;
+      width: 100%;
+    }
+    .share-modal {
+      display: none;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(0, 0, 0, 0.7);
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+    }
+    .share-modal.active { display: flex; }
+    .modal-content {
+      background: #16213e;
+      padding: 24px;
+      border-radius: 8px;
+      max-width: 500px;
+      width: 90%;
+      border: 1px solid #0f3460;
+    }
+    .modal-content h2 {
+      color: #e94560;
+      margin-bottom: 16px;
+      font-size: 18px;
+    }
+    .share-link-container {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .share-link-container input {
+      flex: 1;
+      padding: 8px 12px;
+      background: #1a1a2e;
+      border: 1px solid #0f3460;
+      border-radius: 4px;
+      color: #eaeaea;
+      font-size: 13px;
+    }
+    .modal-buttons {
+      display: flex;
+      gap: 10px;
+      justify-content: flex-end;
+    }
+    .btn-copy {
+      background: #4ecca3;
+      color: #1a1a2e;
+    }
+    .btn-close {
+      background: #0f3460;
+      color: #eaeaea;
+    }
+    .btn-close:hover { background: #1a4a8a; }
+    .viewer-count {
+      background: #0f3460;
+      padding: 4px 10px;
+      border-radius: 12px;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <h1>🖥️ WebSSH</h1>
+    <div class="form-group">
+      <label>主机</label>
+      <input type="text" name="host" placeholder="192.168.1.1" value="localhost">
+    </div>
+    <div class="form-group">
+      <label>端口</label>
+      <input type="number" name="port" placeholder="22" value="22">
+    </div>
+    <div class="form-group">
+      <label>用户名</label>
+      <input type="text" name="username" placeholder="root">
+    </div>
+    <div class="form-group">
+      <label>密码</label>
+      <input type="password" name="password" placeholder="••••••••">
+    </div>
+    <button class="btn-connect" onclick="connectSSH()">连接</button>
+    <button class="btn-share" id="btnShare" onclick="generateShare()" disabled>🔗 生成分享链接</button>
+    <button class="btn-disconnect" id="btnDisconnect" onclick="disconnectSSH()" style="display:none;">断开连接</button>
+    <div class="status">
+      <span class="status-dot" id="statusDot"></span>
+      <span id="statusText">未连接</span>
+      <span class="viewer-count" id="viewerCount" style="display:none;">👁️ 0 人观看</span>
+    </div>
+  </div>
+  
+  <div id="terminal-container">
+    <div id="terminal"></div>
+  </div>
+
+  <div class="share-modal" id="shareModal">
+    <div class="modal-content">
+      <h2>🔗 分享终端会话</h2>
+      <div class="permission-select" style="margin-bottom: 16px;">
+        <label style="color: #eaeaea; font-size: 13px; display: block; margin-bottom: 8px;">权限模式：</label>
+        <div style="display: flex; gap: 12px;">
+          <label style="display: flex; align-items: center; gap: 6px; color: #eaeaea; cursor: pointer;">
+            <input type="radio" name="permission" value="read" checked onchange="updateShareLink()">
+            <span>只读（仅查看）</span>
+          </label>
+          <label style="display: flex; align-items: center; gap: 6px; color: #eaeaea; cursor: pointer;">
+            <input type="radio" name="permission" value="write" onchange="updateShareLink()">
+            <span>读写（共同编辑）</span>
+          </label>
+        </div>
+      </div>
+      <p style="color: #aaa; margin-bottom: 12px; font-size: 13px;" id="shareDescription">
+        将此链接分享给他人，他们可以实时查看你的终端操作
+      </p>
+      <div class="share-link-container">
+        <input type="text" id="shareLinkInput" readonly>
+        <button class="btn-copy" onclick="copyShareLink()">复制</button>
+      </div>
+      <div class="modal-buttons">
+        <button class="btn-close" onclick="closeShareModal()">关闭</button>
+        <button class="btn-disconnect" onclick="stopSharing()">停止分享</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
+  <script>
+    const term = new Terminal({
+      cursorBlink: true,
+      fontSize: 14,
+      fontFamily: 'Consolas, "Courier New", monospace',
+      theme: {
+        background: '#1a1a2e',
+        foreground: '#eaeaea',
+        cursor: '#e94560'
+      }
+    });
+
+    const fitAddon = new FitAddon.FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(document.getElementById('terminal'));
+    fitAddon.fit();
+
+    let ws = null;
+    let sessionId = null;
+    let isConnected = false;
+    let isSharing = false;
+    let viewerCount = 0;
+    let currentBaseShareUrl = '';
+
+    window.addEventListener('resize', () => {
+      fitAddon.fit();
+      if (ws && isConnected) {
+        ws.send(JSON.stringify({
+          type: 'resize',
+          cols: term.cols,
+          rows: term.rows
+        }));
+      }
+    });
+
+    function connectWebSocket() {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/?role=controller${sessionId ? '&sessionId=' + sessionId : ''}`;
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        console.log('WebSocket connected');
+      };
+
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        
+        switch (data.type) {
+          case 'session-init':
+            sessionId = data.sessionId;
+            break;
+          case 'ssh-connected':
+            isConnected = true;
+            updateStatus('connected', '已连接');
+            document.querySelector('.btn-connect').style.display = 'none';
+            document.getElementById('btnDisconnect').style.display = 'block';
+            document.getElementById('btnShare').disabled = false;
+            term.focus();
+            break;
+          case 'ssh-disconnected':
+            isConnected = false;
+            updateStatus('error', '连接已断开');
+            resetUI();
+            break;
+          case 'output':
+            term.write(data.data);
+            break;
+          case 'error':
+            term.write('\r\n\x1b[31m错误: ' + data.message + '\x1b[0m\r\n');
+            updateStatus('error', '连接失败');
+            resetUI();
+            break;
+          case 'share-url':
+            isSharing = true;
+            currentBaseShareUrl = window.location.origin + data.shareUrl;
+            updateShareLink();
+            document.getElementById('shareModal').classList.add('active');
+            break;
+          case 'share-disabled':
+            isSharing = false;
+            document.getElementById('viewerCount').style.display = 'none';
+            viewerCount = 0;
+            break;
+        }
+      };
+
+      ws.onclose = () => {
+        isConnected = false;
+        updateStatus('error', 'WebSocket 连接已断开');
+        resetUI();
+      };
+
+      ws.onerror = (err) => {
+        console.error('WebSocket error:', err);
+        updateStatus('error', 'WebSocket 错误');
+      };
+    }
+
+    function connectSSH() {
+      const host = document.querySelector('input[name="host"]').value;
+      const port = parseInt(document.querySelector('input[name="port"]').value);
+      const username = document.querySelector('input[name="username"]').value;
+      const password = document.querySelector('input[name="password"]').value;
+
+      if (!host || !username) {
+        alert('请填写主机地址和用户名');
+        return;
+      }
+
+      if (!ws || ws.readyState === WebSocket.CLOSED) {
+        connectWebSocket();
+      }
+
+      term.reset();
+      updateStatus('connecting', '正在连接...');
+
+      const waitForOpen = setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          clearInterval(waitForOpen);
+          ws.send(JSON.stringify({
+            type: 'ssh-connect',
+            host,
+            port,
+            username,
+            password,
+            cols: term.cols,
+            rows: term.rows
+          }));
+        }
+      }, 50);
+    }
+
+    function disconnectSSH() {
+      if (ws) {
+        ws.close();
+      }
+    }
+
+    function resetUI() {
+      document.querySelector('.btn-connect').style.display = 'block';
+      document.getElementById('btnDisconnect').style.display = 'none';
+      document.getElementById('btnShare').disabled = true;
+      isSharing = false;
+      document.getElementById('viewerCount').style.display = 'none';
+    }
+
+    function updateStatus(status, text) {
+      const dot = document.getElementById('statusDot');
+      const textEl = document.getElementById('statusText');
+      dot.className = 'status-dot ' + status;
+      textEl.textContent = text;
+    }
+
+    function generateShare() {
+      if (ws && isConnected) {
+        ws.send(JSON.stringify({ type: 'generate-share' }));
+      }
+    }
+
+    function stopSharing() {
+      if (ws && isSharing) {
+        ws.send(JSON.stringify({ type: 'disable-share' }));
+      }
+      closeShareModal();
+    }
+
+    function copyShareLink() {
+      const input = document.getElementById('shareLinkInput');
+      input.select();
+      document.execCommand('copy');
+      alert('链接已复制到剪贴板');
+    }
+
+    function closeShareModal() {
+      document.getElementById('shareModal').classList.remove('active');
+    }
+
+    function updateShareLink() {
+      const permission = document.querySelector('input[name="permission"]:checked').value;
+      const description = document.getElementById('shareDescription');
+      
+      if (permission === 'write') {
+        description.textContent = '将此链接分享给他人，他们可以实时查看并共同编辑你的终端（多人协作模式）';
+      } else {
+        description.textContent = '将此链接分享给他人，他们可以实时查看你的终端操作（只读模式）';
+      }
+      
+      if (currentBaseShareUrl) {
+        const fullUrl = currentBaseShareUrl + '?permission=' + permission;
+        document.getElementById('shareLinkInput').value = fullUrl;
+      }
+    }
+
+    term.onData((data) => {
+      if (ws && isConnected) {
+        ws.send(JSON.stringify({
+          type: 'input',
+          data: data
+        }));
+      }
+    });
+
+    term.writeln('╔══════════════════════════════════════════════════════════════╗');
+    term.writeln('║                    Welcome to WebSSH                        ║');
+    term.writeln('╠══════════════════════════════════════════════════════════════╣');
+    term.writeln('║  请在上方输入 SSH 服务器信息，然后点击「连接」按钮            ║');
+    term.writeln('║  连接成功后，点击「生成分享链接」可将终端分享给他人：         ║');
+    term.writeln('║    • 只读模式：他人只能查看，不能输入                       ║');
+    term.writeln('║    • 读写模式：多人共同编辑，实时协同操作                   ║');
+    term.writeln('╚══════════════════════════════════════════════════════════════╝');
+    term.writeln('');
+  </script>
+</body>
+</html>

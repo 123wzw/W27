@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WebSSH - 终端查看器</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #1a1a2e;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .header {
+      background: #16213e;
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      border-bottom: 1px solid #0f3460;
+    }
+    .header h1 {
+      color: #4ecca3;
+      font-size: 18px;
+    }
+    .readonly-badge {
+      background: #f39c12;
+      color: white;
+      padding: 4px 10px;
+      border-radius: 12px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .write-badge {
+      background: #4ecca3;
+      color: #1a1a2e;
+      padding: 4px 10px;
+      border-radius: 12px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .status {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: #aaa;
+      font-size: 13px;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #666;
+    }
+    .status-dot.connected { background: #4ecca3; }
+    .status-dot.connecting { background: #f39c12; animation: pulse 1s infinite; }
+    .status-dot.error { background: #e94560; }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    #terminal-container {
+      flex: 1;
+      padding: 20px;
+      overflow: hidden;
+    }
+    #terminal {
+      height: 100%;
+      width: 100%;
+    }
+    .overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(0, 0, 0, 0.85);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+    }
+    .overlay.hidden { display: none; }
+    .overlay-content {
+      text-align: center;
+      color: #eaeaea;
+      max-width: 400px;
+      padding: 40px;
+    }
+    .overlay-content h2 {
+      color: #e94560;
+      margin-bottom: 16px;
+      font-size: 24px;
+    }
+    .overlay-content p {
+      color: #aaa;
+      line-height: 1.6;
+    }
+    .spinner {
+      width: 40px;
+      height: 40px;
+      border: 3px solid #0f3460;
+      border-top-color: #4ecca3;
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+      margin: 0 auto 20px;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    .back-btn {
+      display: inline-block;
+      margin-top: 20px;
+      padding: 10px 24px;
+      background: #e94560;
+      color: white;
+      text-decoration: none;
+      border-radius: 4px;
+      font-weight: 500;
+      transition: background 0.2s;
+    }
+    .back-btn:hover { background: #d63850; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1 id="viewerTitle">👁️ WebSSH 查看器</h1>
+    <span class="readonly-badge" id="permissionBadge">只读模式</span>
+    <div class="status">
+      <span class="status-dot" id="statusDot"></span>
+      <span id="statusText">等待连接...</span>
+    </div>
+  </div>
+  
+  <div id="terminal-container">
+    <div id="terminal"></div>
+  </div>
+
+  <div class="overlay" id="loadingOverlay">
+    <div class="overlay-content">
+      <div class="spinner"></div>
+      <h2>正在连接...</h2>
+      <p>正在建立与分享会话的连接</p>
+    </div>
+  </div>
+
+  <div class="overlay hidden" id="errorOverlay">
+    <div class="overlay-content">
+      <h2>❌ 连接失败</h2>
+      <p id="errorMessage">分享链接无效或已过期</p>
+      <a href="/" class="back-btn">返回首页</a>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
+  <script>
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlPermission = urlParams.get('permission') || 'read';
+    
+    const term = new Terminal({
+      cursorBlink: false,
+      fontSize: 14,
+      fontFamily: 'Consolas, "Courier New", monospace',
+      convertEol: true,
+      theme: {
+        background: '#1a1a2e',
+        foreground: '#eaeaea',
+        cursor: '#4ecca3'
+      }
+    });
+
+    const fitAddon = new FitAddon.FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(document.getElementById('terminal'));
+    fitAddon.fit();
+
+    let currentCols = 80;
+    let currentRows = 24;
+    let canWrite = false;
+    let ws = null;
+    
+    function resizeTerminal(cols, rows) {
+      currentCols = cols;
+      currentRows = rows;
+      const container = document.getElementById('terminal-container');
+      const containerWidth = container.clientWidth - 40;
+      const containerHeight = container.clientHeight - 40;
+      
+      const charWidth = containerWidth / cols;
+      const charHeight = containerHeight / rows;
+      const fontSize = Math.min(charWidth * 2, charHeight, 18);
+      
+      term.options.fontSize = Math.max(fontSize, 8);
+      term.resize(cols, rows);
+    }
+    
+    function updatePermissionUI(permission) {
+      canWrite = permission === 'write';
+      const badge = document.getElementById('permissionBadge');
+      const title = document.getElementById('viewerTitle');
+      
+      if (canWrite) {
+        badge.textContent = '读写模式 - 可编辑';
+        badge.className = 'write-badge';
+        title.textContent = '✏️ WebSSH 协同编辑器';
+        term.options.cursorBlink = true;
+        term.focus();
+      } else {
+        badge.textContent = '只读模式';
+        badge.className = 'readonly-badge';
+        title.textContent = '👁️ WebSSH 查看器';
+        term.options.cursorBlink = false;
+      }
+    }
+    
+    window.addEventListener('resize', () => {
+      resizeTerminal(currentCols, currentRows);
+    });
+
+    const pathParts = window.location.pathname.split('/');
+    const shareToken = pathParts[pathParts.length - 1];
+
+    function updateStatus(status, text) {
+      const dot = document.getElementById('statusDot');
+      const textEl = document.getElementById('statusText');
+      dot.className = 'status-dot ' + status;
+      textEl.textContent = text;
+    }
+
+    function showError(message) {
+      document.getElementById('loadingOverlay').classList.add('hidden');
+      document.getElementById('errorOverlay').classList.remove('hidden');
+      document.getElementById('errorMessage').textContent = message;
+    }
+
+    function connectViewer() {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/?role=viewer&shareToken=${shareToken}&permission=${urlPermission}`;
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        updateStatus('connecting', '正在连接到会话...');
+      };
+
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        
+        switch (data.type) {
+          case 'viewer-init':
+            document.getElementById('loadingOverlay').classList.add('hidden');
+            const actualPermission = data.permission || 'read';
+            updatePermissionUI(actualPermission);
+            if (actualPermission === 'write') {
+              updateStatus('connected', '已连接 - 可编辑');
+            } else {
+              updateStatus('connected', '已连接 - 正在查看');
+            }
+            if (data.cols && data.rows) {
+              resizeTerminal(data.cols, data.rows);
+            }
+            break;
+          case 'resize':
+            resizeTerminal(data.cols, data.rows);
+            break;
+          case 'output':
+            term.write(data.data);
+            break;
+          case 'ssh-disconnected':
+            updateStatus('error', '会话已结束');
+            term.writeln('\r\n\r\n\x1b[33m--- 会话已结束 ---\x1b[0m\r\n');
+            break;
+          case 'error':
+            showError(data.message);
+            updateStatus('error', '连接失败');
+            break;
+        }
+      };
+
+      ws.onclose = () => {
+        updateStatus('error', '连接已断开');
+        if (!document.getElementById('loadingOverlay').classList.contains('hidden')) {
+          showError('无法连接到分享会话，请确认链接是否有效');
+        }
+      };
+
+      ws.onerror = (err) => {
+        console.error('WebSocket error:', err);
+        showError('连接发生错误，请稍后重试');
+        updateStatus('error', '连接错误');
+      };
+    }
+
+    term.onData((data) => {
+      if (ws && canWrite && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: 'input',
+          data: data
+        }));
+      }
+    });
+
+    updateStatus('connecting', '正在连接...');
+    connectViewer();
+  </script>
+</body>
+</html>
